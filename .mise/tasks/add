@@ -1,0 +1,100 @@
+#!/usr/bin/env bash
+#MISE description="Add a bookmark to Chrome"
+#USAGE arg "<name>" help="Bookmark name"
+#USAGE flag "--url <url>" help="Bookmark URL"
+#USAGE flag "--source <source>" help="Bookmarklet source .js file (compiled automatically)"
+#USAGE flag "--folder <folder>" help="Target folder path, e.g. 'k7r2' or 'Bookmarks bar/k7r2' (default: Bookmarks bar)" default="Bookmarks bar"
+
+set -euo pipefail
+
+BOOKMARKS_FILE="$HOME/Library/Application Support/Google/Chrome/Default/Bookmarks"
+
+if [[ ! -f "$BOOKMARKS_FILE" ]]; then
+  echo "Error: Chrome bookmarks file not found at: $BOOKMARKS_FILE" >&2
+  exit 1
+fi
+
+# Determine URL — either direct or compiled from source
+if [[ -n "${usage_source:-}" ]]; then
+  if [[ ! -f "$usage_source" ]]; then
+    echo "Error: source file not found: $usage_source" >&2
+    exit 1
+  fi
+  bookmark_url=$(mise run compile "$usage_source")
+elif [[ -n "${usage_url:-}" ]]; then
+  bookmark_url="$usage_url"
+else
+  echo "Error: must provide either --url or --source" >&2
+  exit 1
+fi
+
+# Find the next available ID
+max_id=$(jq '[.. | .id? // empty | tonumber] | max' "$BOOKMARKS_FILE")
+next_id=$((max_id + 1))
+
+# Chrome timestamp: microseconds since 1601-01-01 (WebKit epoch)
+chrome_ts=$(( ($(date +%s) + 11644473600) * 1000000 ))
+
+# Generate GUID
+guid=$(uuidgen | tr '[:upper:]' '[:lower:]')
+
+# Target folder — supports:
+#   "k7r2"                    → find folder named "k7r2" anywhere in the tree
+#   "Bookmarks bar/k7r2"     → navigate the path from a root folder
+target_folder="$usage_folder"
+
+# Split folder path into segments for path-based matching
+IFS='/' read -ra folder_segments <<< "$target_folder"
+
+updated=$(jq \
+  --arg name "$usage_name" \
+  --arg url "$bookmark_url" \
+  --arg id "$next_id" \
+  --arg ts "$chrome_ts" \
+  --arg guid "$guid" \
+  --argjson segments "$(printf '%s\n' "${folder_segments[@]}" | jq -R . | jq -s .)" \
+  '
+  def new_entry:
+    {
+      "date_added": $ts,
+      "date_last_used": "0",
+      "guid": $guid,
+      "id": $id,
+      "name": $name,
+      "type": "url",
+      "url": $url
+    };
+
+  # Walk the tree matching a path of folder names
+  def add_at_path(path):
+    if (path | length) == 1 then
+      # Last segment — this is the target folder
+      if .type == "folder" and .name == path[0] then
+        .children += [new_entry]
+        | .date_modified = $ts
+      elif .type == "folder" then
+        .children = [.children[]? | add_at_path(path)]
+      else . end
+    elif (path | length) > 1 then
+      # Intermediate segment — descend
+      if .type == "folder" and .name == path[0] then
+        .children = [.children[]? | add_at_path(path[1:])]
+      elif .type == "folder" then
+        .children = [.children[]? | add_at_path(path)]
+      else . end
+    else . end;
+
+  .roots.bookmark_bar |= add_at_path($segments)
+  | .roots.other |= add_at_path($segments)
+  | .roots.synced |= add_at_path($segments)
+  ' "$BOOKMARKS_FILE")
+
+# Back up and write atomically (temp file + mv to avoid Chrome race)
+cp "$BOOKMARKS_FILE" "${BOOKMARKS_FILE}.bms-backup"
+tmp_file=$(mktemp "${BOOKMARKS_FILE}.tmp.XXXXXX")
+echo "$updated" > "$tmp_file"
+mv "$tmp_file" "$BOOKMARKS_FILE"
+
+echo "Added bookmark: $usage_name"
+echo "  Folder: $target_folder"
+echo "  URL: ${bookmark_url:0:80}$([ ${#bookmark_url} -gt 80 ] && echo '...')"

@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+#MISE description="Remove a bookmark from Chrome by name"
+#USAGE arg "<name>" help="Bookmark name to remove"
+
+set -euo pipefail
+
+BOOKMARKS_FILE="$HOME/Library/Application Support/Google/Chrome/Default/Bookmarks"
+
+if [[ ! -f "$BOOKMARKS_FILE" ]]; then
+  echo "Error: Chrome bookmarks file not found at: $BOOKMARKS_FILE" >&2
+  exit 1
+fi
+
+# Check if bookmark exists
+matches=$(jq --arg name "$usage_name" '[.. | select(.type? == "url" and .name? == $name)] | length' "$BOOKMARKS_FILE")
+
+if [[ "$matches" -eq 0 ]]; then
+  echo "Error: no bookmark found with name: $usage_name" >&2
+  exit 1
+fi
+
+# Remove all bookmarks matching the name
+updated=$(jq --arg name "$usage_name" '
+  def remove_by_name:
+    if .type == "folder" then
+      .children = [.children[]? | select(.name != $name or .type != "url") | remove_by_name]
+    else
+      .
+    end;
+
+  .roots.bookmark_bar |= remove_by_name
+  | .roots.other |= remove_by_name
+  | .roots.synced |= remove_by_name
+' "$BOOKMARKS_FILE")
+
+# Back up and write
+cp "$BOOKMARKS_FILE" "${BOOKMARKS_FILE}.bms-backup"
+echo "$updated" > "$BOOKMARKS_FILE"
+
+echo "Removed bookmark: $usage_name ($matches match(es))"

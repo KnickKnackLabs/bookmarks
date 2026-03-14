@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+#MISE description="List bookmarks from Chrome"
+#USAGE flag "--folder <folder>" help="Filter by folder name"
+
+set -euo pipefail
+
+BOOKMARKS_FILE="$HOME/Library/Application Support/Google/Chrome/Default/Bookmarks"
+
+if [[ ! -f "$BOOKMARKS_FILE" ]]; then
+  echo "Error: Chrome bookmarks file not found at: $BOOKMARKS_FILE" >&2
+  exit 1
+fi
+
+# Walk the bookmark tree and print entries
+# Output format: [folder] name → url
+jq_filter='
+def walk_tree(path):
+  if .type == "folder" then
+    .children[]? | walk_tree(path + "/" + .name)
+  elif .type == "url" then
+    "[" + path + "] " + .name + " → " + .url
+  else
+    empty
+  end;
+
+.roots | to_entries[] | .value | walk_tree(.name)
+'
+
+if [[ -n "${usage_folder:-}" ]]; then
+  jq -r "$jq_filter" "$BOOKMARKS_FILE" | grep -i "\[.*${usage_folder}.*\]"
+else
+  jq -r "$jq_filter" "$BOOKMARKS_FILE"
+fi

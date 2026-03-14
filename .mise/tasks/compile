@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+#MISE description="Compile a bookmarklet source file to a javascript: URL"
+#USAGE arg "<file>" help="Path to the bookmarklet .js source file"
+
+set -euo pipefail
+
+if [[ ! -f "$usage_file" ]]; then
+  echo "Error: file not found: $usage_file" >&2
+  exit 1
+fi
+
+# Strip comments, collapse whitespace, wrap as bookmarklet URL
+node -e "
+  const fs = require('fs');
+  const src = fs.readFileSync(process.argv[1], 'utf8');
+  const min = src
+    .replace(/^\s*\/\/.*$/gm, '')      // only full-line comments (not https://)
+    .replace(/\/\*[\s\S]*?\*\//g, '')  // block comments
+    .split('\n')
+    .map(l => l.trim())
+    .filter(l => l)
+    .join(' ');
+  console.log('javascript:void(' + min + ')');
+" "$usage_file"
